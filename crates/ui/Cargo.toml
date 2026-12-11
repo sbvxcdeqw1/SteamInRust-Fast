@@ -1,0 +1,22 @@
+[package]
+name = "ui"
+description = "Design system: theme tokens, presets and reusable widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+egui = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["rc"] }
+i18n.workspace = true
+model.workspace = true
+toml.workspace = true
+tracing.workspace = true
+memmap2 = "0.9"
+# Draws the SVG logo into window, tray and installer icons (the same resvg
+# egui_extras uses for the logo inside the app).
+resvg = { version = "0.45", default-features = false }
+
+[dev-dependencies]
+image.workspace = true
+serde_json.workspace = true

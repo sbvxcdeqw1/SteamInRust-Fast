@@ -1,0 +1,36 @@
+format = 1
+id = "fast"
+name = "Fast"
+author = "SteamInRust Fast"
+version = "1.0.0"
+extends = "steaminrust"
+
+[tokens]
+bg = "#14191B"
+chrome = "#101517"
+surface = "#20282B"
+surface_hover = "#2B383A"
+raised = "#1B2326"
+tertiary = "#26343A"
+border = "#344248"
+text = "#F1F6F4"
+text_dim = "#B0C0BE"
+text_faint = "#93A6A5"
+accent = "#81E0C1"
+accent_2 = "#355D52"
+on_accent = "#102720"
+play = "#ACDE87"
+online = "#81E0C1"
+in_game = "#ACDE87"
+radius = 7
+radius_small = 4
+
+[backgrounds]
+store = "bg"
+library = "bg"
+
+[layout]
+nav = "left"
+nav_width = 180
+game_card = "cover"
+density = "compact"

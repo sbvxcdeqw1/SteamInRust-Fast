@@ -1,0 +1,20 @@
+[package]
+name = "local"
+description = "Reads the local Steam installation: libraries, games, accounts, playtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vdf.workspace = true
+model.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+open.workspace = true
+proto.workspace = true
+prost.workspace = true
+sha1 = "0.10"
+fs4 = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
