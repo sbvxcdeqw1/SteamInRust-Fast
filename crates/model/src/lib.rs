@@ -2520,34 +2520,9 @@ pub mod chat {
         format!("{ECONOMY}/roomeffect/{name}")
     }
 
-    /// Text to send as markup: `[` escaped so it shows as typed, and
-    /// `:name:` made an emoticon when `owned(name)`. Steam turns slash
-    /// commands (`/flip`, `/code …`) into their markup itself.
-    pub fn compose(input: &str, owned: impl Fn(&str) -> bool) -> String {
-        let input = input.trim();
-        let mut out = String::with_capacity(input.len() + 8);
-        let mut rest = input;
-        while !rest.is_empty() {
-            match emoticon_at(rest) {
-                Some((at, len, name)) if owned(&name) => {
-                    out.push_str(&escape(&rest[..at]));
-                    out.push_str(&format!("[emoticon]{name}[/emoticon]"));
-                    rest = &rest[at + len..];
-                }
-                Some((at, len, _)) => {
-                    // Not one of yours: keep it as text, but look again
-                    // from its closing colon (it may open the next one).
-                    let keep = at + len - 1;
-                    out.push_str(&escape(&rest[..keep]));
-                    rest = &rest[keep..];
-                }
-                None => {
-                    out.push_str(&escape(rest));
-                    break;
-                }
-            }
-        }
-        out
+    /// Escape typed markup. Steam expands `:name:` emoticons and slash commands.
+    pub fn compose(input: &str) -> String {
+        escape(input.trim())
     }
 
     /// `[` → `\[`, so Steam shows it instead of reading a tag.
@@ -2643,11 +2618,9 @@ pub mod chat {
 
         #[test]
         fn composing() {
-            let owned = |n: &str| n == "steamhappy";
-            assert_eq!(compose("hi :steamhappy: [b]x[/b]", owned), r"hi [emoticon]steamhappy[/emoticon] \[b]x\[/b]");
-            assert_eq!(compose("not mine :steamsad: at 1:2:3", owned), "not mine :steamsad: at 1:2:3");
-            assert_eq!(compose("::steamhappy::", owned), ":[emoticon]steamhappy[/emoticon]:");
-            assert_eq!(rich(&compose("a [x] :steamhappy:", owned)), vec![Part::Text("a [x] ".into()), Part::Emoticon("steamhappy".into())]);
+            assert_eq!(compose("hi :steamhappy: [b]x[/b]"), r"hi :steamhappy: \[b]x\[/b]");
+            assert_eq!(compose("  :steambored: :blowmeup:  "), ":steambored: :blowmeup:");
+            assert_eq!(rich(&compose("a [x] :steamhappy:")), vec![Part::Text("a [x] ".into()), Part::Emoticon("steamhappy".into())]);
             assert_eq!(typing_command("/co"), Some("co"));
             assert_eq!(typing_command("/code x"), None);
             assert_eq!(store_command("/store portal 2"), Some("portal 2"));
@@ -2656,7 +2629,7 @@ pub mod chat {
             // A quote stays a quote when sent; what's typed after it is escaped.
             let typed = format!("{}my [reply]", quote("Ferris", "a [b]"));
             let (q, rest) = split_quote(&typed);
-            assert_eq!(rich(&format!("{q}{}", compose(rest, owned))).first(), Some(&Part::Quote { author: "Ferris".into(), parts: vec![Part::Text("a [b]".into())] }));
+            assert_eq!(rich(&format!("{q}{}", compose(rest))).first(), Some(&Part::Quote { author: "Ferris".into(), parts: vec![Part::Text("a [b]".into())] }));
             assert_eq!(rest, "\nmy [reply]");
             assert_eq!(split_quote("no quote"), ("", "no quote"));
             assert_eq!(split_quote("[quote=x]never closed"), ("", "[quote=x]never closed"));

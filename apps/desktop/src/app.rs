@@ -26,6 +26,8 @@ pub struct Prefs {
     pub page: String,
     /// Last placement of the main client, independent of the sign-in window.
     main_window: MainWindowPlacement,
+    /// Last outer position of the Friends & Chat window in egui points.
+    pub(crate) friends_window_position: Option<[f32; 2]>,
     pub overlay_enabled: bool,
     /// Account to sign in automatically at startup (cleared on log out).
     pub auto_login: Option<String>,
@@ -137,6 +139,7 @@ impl Default for Prefs {
             ext_data: HashMap::new(),
             page: "library".into(),
             main_window: MainWindowPlacement::default(),
+            friends_window_position: None,
             overlay_enabled: true,
             auto_login: None,
             language: None,
@@ -1592,7 +1595,7 @@ impl SteamApp {
     /// What the user picked about the app's look: the theme, their accent
     /// colors and roundness, and the interface size.
     fn look_key(&self) -> String {
-        format!("{:?}|{}|{}", self.prefs.skin, self.prefs.zoom, self.prefs.new_look_offered)
+        format!("{:?}|{}|{}|{:?}", self.prefs.skin, self.prefs.zoom, self.prefs.new_look_offered, self.prefs.friends_window_position)
     }
 
     /// Save the settings right away once a change to the look settles

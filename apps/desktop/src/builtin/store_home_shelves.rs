@@ -155,8 +155,8 @@ impl Store {
             let request_hidden = hidden.clone();
             let slot = self.fetch(async move {
                 let period = |offset, days| {
-                    let start = monday.saturating_add_signed(offset) * DAY;
-                    api.dated_games(start, start + days * DAY, &request_hidden)
+                    let start = monday.saturating_add_signed(offset);
+                    api.dated_games(store::query::release_day_start(start), store::query::release_day_start(start + days), &request_hidden)
                 };
                 // Split this week so a busy launch day cannot fill the whole result page.
                 let (a, b, c, d, e, f) = tokio::join!(
@@ -203,7 +203,7 @@ impl Store {
         let mut seen = HashSet::new();
         for item in items.unwrap_or_default() {
             if item.released != 0 && seen.insert(item.app_id) {
-                days.entry(item.released / DAY).or_default().push(item);
+                days.entry(store::query::release_day(item.released)).or_default().push(item);
             }
         }
         if days.is_empty() {

@@ -515,7 +515,7 @@ impl Store {
             if it.coming_soon {
                 ui.label(w::body_m(t, format!("{}  {}", icons::CALENDAR, i18n::tr_dyn(&it.release_text)), t.accent));
             } else if it.released > 0 {
-                ui.label(w::body_m(t, ui::date(it.released), t.text_dim));
+                ui.label(w::body_m(t, ui::date(store::query::release_day(it.released) * 86_400), t.text_dim));
             }
             if owned {
                 ui.label(w::body_m(t, format!("{}  {}", icons::CHECK, t!("In library")), t.play));

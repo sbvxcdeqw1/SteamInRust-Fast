@@ -189,10 +189,13 @@ pub(crate) fn send(env: &Env, to: ChatTarget, input: &mut String, mem: &mut Chat
     }
     // A quote from a message's menu is markup; only what's typed is escaped.
     let (quote, typed) = model::chat::split_quote(input);
-    let text = format!("{quote}{}", model::chat::compose(typed, |n| owns(env, n)));
-    for name in model::chat::rich(&text).iter().filter_map(|p| if let model::chat::Part::Emoticon(n) = p { Some(n.clone()) } else { None }) {
-        remember(mem, &name, false);
+    let typed = model::chat::compose(typed);
+    for part in model::chat::rich(&typed) {
+        if let model::chat::Part::Emoticon(name) = part && owns(env, &name) {
+            remember(mem, &name, false);
+        }
     }
+    let text = format!("{quote}{typed}");
     env.client.send(Command::SendChat { to, text });
     input.clear();
 }

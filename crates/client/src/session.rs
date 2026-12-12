@@ -2128,7 +2128,7 @@ impl Online {
             let r: Result<CFriendMessagesSendMessageResponse, _> = conn
                 .call(
                     "FriendMessages.SendMessage#1",
-                    &CFriendMessagesSendMessageRequest { steamid: Some(to), chat_entry_type: Some(1), message: Some(text.clone()), contains_bbcode: Some(true), ..Default::default() },
+                    &CFriendMessagesSendMessageRequest { steamid: Some(to), chat_entry_type: Some(1), message: Some(text.clone()), contains_bbcode: Some(text.starts_with('/') || text.contains('[')), ..Default::default() },
                 )
                 .await;
             match r {

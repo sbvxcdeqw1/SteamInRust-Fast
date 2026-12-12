@@ -300,7 +300,7 @@ fn release_date(item: &QueryItem) -> Option<String> {
     if item.coming_soon {
         Some(i18n::tr_dyn(&item.release_text))
     } else {
-        (item.released != 0).then(|| ui::date(item.released))
+        (item.released != 0).then(|| ui::date(store::query::release_day(item.released) * 86_400))
     }
 }
 

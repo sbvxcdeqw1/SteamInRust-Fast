@@ -451,7 +451,7 @@ fn release_text(r: &RawRelease) -> String {
         return m.trim().to_string();
     }
     let Some(t) = r.steam_release_date.filter(|t| *t > 0) else { return "Coming soon".into() };
-    let (y, m, d) = ymd(t);
+    let (y, m, d) = ymd(release_day(t) * 86_400);
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let month = MONTHS[(m as usize).saturating_sub(1).min(11)];
     match r.coming_soon_display.as_deref().unwrap_or("date_full") {
@@ -462,6 +462,27 @@ fn release_text(r: &RawRelease) -> String {
         "text_tba" => "To be announced".into(),
         _ => format!("{d} {month} {y}"),
     }
+}
+
+/// The civil day Steam's catalog displays for a release timestamp, using
+/// Pacific time. The result is a day index, suitable for UTC date formatting.
+pub fn release_day(timestamp: u64) -> u64 {
+    let (year, month, date) = ymd(timestamp);
+    let weekday = ((timestamp / 86_400 + 4) % 7) as u32; // Sunday = 0
+    let hour = (timestamp / 3600) % 24;
+    let daylight = year >= 2007 && match month {
+        3 => date >= 8 + weekday && (weekday != 0 || date > 14 || hour >= 10),
+        4..=10 => true,
+        11 => date <= weekday || (date <= 7 && weekday == 0 && hour < 9),
+        _ => false,
+    };
+    timestamp.saturating_sub(if daylight { 7 * 3600 } else { 8 * 3600 }) / 86_400
+}
+
+/// Start of a catalog date in Unix seconds, for half-open API query ranges.
+pub fn release_day_start(day: u64) -> u64 {
+    let earliest = day * 86_400 + 7 * 3600;
+    if release_day(earliest) == day { earliest } else { earliest + 3600 }
 }
 
 /// Unix seconds to (year, month, day) in UTC.
@@ -481,7 +502,7 @@ fn ymd(t: u64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod release_tests {
-    use super::{RawRelease, release_text, ymd};
+    use super::{RawRelease, release_day, release_day_start, release_text, ymd};
     fn r(t: u64, display: &str, msg: Option<&str>) -> RawRelease {
         RawRelease { steam_release_date: Some(t), original_release_date: None, is_coming_soon: Some(true), custom_release_date_message: msg.map(String::from), coming_soon_display: Some(display.into()) }
     }
@@ -494,6 +515,18 @@ mod release_tests {
         assert_eq!(release_text(&r(1_700_000_000, "date_year", None)), "2023");
         assert_eq!(release_text(&r(1_700_000_000, "date_full", Some("Early 2027"))), "Early 2027");
         assert_eq!(release_text(&r(0, "date_full", None)), "Coming soon");
+    }
+
+    #[test]
+    fn catalog_dates_use_pacific_midnight() {
+        for timestamp in [1_797_040_276, 1_797_042_003] {
+            assert_eq!(release_text(&r(timestamp, "date_full", None)), "11 Dec 2026");
+            assert_eq!(release_day(timestamp), timestamp / 86_400 - 1);
+        }
+        for midnight in [1_797_062_400, 1_783_839_600, 1_772_956_800, 1_793_516_400] {
+            assert_eq!(release_day_start(release_day(midnight)), midnight);
+            assert_eq!(release_day(midnight - 1) + 1, release_day(midnight));
+        }
     }
 }
 

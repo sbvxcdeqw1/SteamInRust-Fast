@@ -108,6 +108,8 @@ pub struct FriendsWindow {
     /// The conversation side was showing last frame (to widen the window
     /// toward it once).
     wide: bool,
+    /// The viewport is recreated after closing it.
+    was_open: bool,
     /// Bring the window to the front next frame.
     focus: bool,
     /// The "New group chat" dialog, while open.
@@ -215,13 +217,21 @@ const PANE_WIDTH: f32 = 560.0;
 pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
     pending(app);
     if !app.friends_window.open {
+        app.friends_window.was_open = false;
         return;
     }
     let t = app.prefs.theme.clone();
     let id = egui::ViewportId::from_hash_of("friends-window");
+    if !app.can_open_window(ctx, id) {
+        return;
+    }
     let list_w = t.layout.friends_width;
     let pane_w = t.dense(PANE_WIDTH);
     let has_pane = app.friends_window.convs.open.is_some();
+    let opening = !std::mem::replace(&mut app.friends_window.was_open, true);
+    if opening {
+        app.friends_window.wide = has_pane;
+    }
     let width = list_w + if has_pane { pane_w } else { 0.0 };
     // Our own title bar, like the main window (no Windows frame).
     let mut builder = egui::ViewportBuilder::default()
@@ -235,9 +245,8 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
         // Created hidden: Windows can put a new window at its default spot
         // for a moment before it moves; it's shown once it's off the screen.
         builder = builder.with_position([crate::app::OFFSCREEN_POS[0] + 4000.0, crate::app::OFFSCREEN_POS[1]]).with_visible(false);
-    }
-    if !app.can_open_window(ctx, id) {
-        return;
+    } else if opening && let Some(position) = app.prefs.friends_window_position {
+        builder = builder.with_position(position);
     }
     if std::mem::take(&mut app.friends_window.focus) && !crate::app::offscreen() {
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
@@ -252,8 +261,18 @@ pub fn show(app: &mut SteamApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
                 }
             }
         }
-        if ui.input(|i| i.viewport().close_requested()) {
+        let viewport = ui.input(|i| i.viewport().clone());
+        if !crate::app::offscreen()
+            && viewport.minimized != Some(true)
+            && viewport.maximized != Some(true)
+            && let Some(rect) = viewport.outer_rect
+            && rect.min.x.is_finite() && rect.min.y.is_finite()
+        {
+            app.prefs.friends_window_position = Some([rect.min.x, rect.min.y]);
+        }
+        if viewport.close_requested() {
             app.friends_window.open = false;
+            app.friends_window.was_open = false;
         }
         let side = t.layout.friends_side;
         // With the list on the right, the window grows (and shrinks) on its
