@@ -158,6 +158,8 @@ pub(crate) struct ChatUi {
 #[allow(clippy::too_many_arguments)]
 pub fn conversation(ui: &mut Ui, t: &Theme, env: &Env, to: ChatTarget, msgs: &[Msg], input: &mut String, height: f32, older: Option<&mut bool>, loading: bool) -> Vec<Action> {
     let start = ui.cursor().min;
+    let visible_width = (ui.clip_rect().right() - start.x).max(0.0);
+    ui.set_max_width(ui.available_width().min(visible_width));
     let id = ui.scope_id().with(("chat-ui", to));
     let mut mem: ChatUi = ui.data_mut(|d| d.get_temp_mut_or_default::<ChatUi>(id).clone());
     let mut out = Vec::new();
@@ -265,17 +267,18 @@ fn message(ui: &mut Ui, t: &Theme, env: &Env, to: ChatTarget, m: &Msg, first: bo
     let name = if p.name.is_empty() { if me { t!("You").to_string() } else { m.from.to_string() } } else { p.display_name() };
     let inner = ui
         .horizontal_top(|ui| {
+            let avatar_height = if first { av } else { 0.0 };
+            let (avatar, _) = ui.allocate_exact_size(vec2(av, avatar_height), Sense::hover());
             if first {
-                w::presence_avatar(ui, t, &art::avatar(p.avatar_hash.as_deref()), av, None);
-            } else {
-                ui.add_space(av);
+                w::paint_presence_avatar(ui, t, avatar, &art::avatar(p.avatar_hash.as_deref()), None);
             }
+            let reserve = if buttons { t.dense(64.0) } else { 0.0 };
+            let width = (ui.available_width() - reserve).max(1.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                // Room for the buttons at the right end.
-                ui.set_max_width((ui.available_width() - t.dense(64.0)).max(80.0));
+                ui.set_max_width(width);
                 if first {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(crate::builtin::friends::strong(t, &name, if me { t.accent } else { crate::shell::status_color(t, &p) }));
                         ui.label(w::body_s(t, ui::ago(m.time), t.text_faint)).on_hover_text(ui::date_time(m.time));
                     });

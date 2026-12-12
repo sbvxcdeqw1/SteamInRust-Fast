@@ -56,51 +56,44 @@ pub(super) fn composer(ui: &mut Ui, t: &Theme, env: &Env, to: ChatTarget, input:
         ui.allocate_ui_with_layout(vec2(ui.available_width(), row), Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = t.spacing.xs;
             attach_menu(ui, t, env, to, mem, out);
-            // The buttons at the right end first, so the box takes what's left.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                submit |= w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
-                let smile = w::icon_button(ui, t, icons::SMILEY, t!("Emoticons, stickers and effects"), false, 0);
-                if preview.as_deref() == Some("picker") {
-                    egui::Popup::open_id(ui.ctx(), egui::Id::unique(("chat-picker", to)));
-                }
-                egui::Popup::menu(&smile).id(egui::Id::unique(("chat-picker", to))).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| picker(ui, t, env, to, input, mem));
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let before = input.len();
-                    let te = ui
-                        .add(
-                            egui::TextEdit::singleline(input)
-                                .id_salt(("chat-input", to))
-                                .hint_text(w::body_m(t, hint(env, to), t.text_faint))
-                                .font(egui::FontId::new(t.typography.body_m.size, t.typography.body_m.weight.family()))
-                                .text_color(t.text)
-                                .frame(egui::Frame::NONE)
-                                .align(egui::Align2::LEFT_CENTER)
-                                .min_size(vec2(0.0, row))
-                                .desired_width(ui.available_width()),
-                        )
-                        .with_edit_menu();
-                    edit_rect = te.rect;
-                    edit_id = Some(te.id);
-                    // Ctrl+V with a picture on the clipboard: shown before it's sent.
-                    if te.has_focus() {
-                        if let Some(o) = super::media::incoming(ui, true, false) {
-                            mem.outgoing = Some(o);
-                        }
-                    }
-                    if preview.as_deref() == Some("slash") {
-                        te.request_focus();
-                    }
-                    if let ChatTarget::Friend(f) = to {
-                        if input.len() > before && before == 0 {
-                            env.client.send(Command::Typing { to: f });
-                        }
-                    }
-                    let popup_open = model::chat::typing_command(input).is_some() || model::chat::store_command(input).is_some();
-                    if te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !popup_open {
-                        submit = true;
-                    }
-                });
-            });
+            let edit_width = (ui.available_width() - 2.0 * (row + t.spacing.xs)).max(0.0);
+            let before = input.len();
+            let te = ui
+                .add_sized(
+                    vec2(edit_width, row),
+                    egui::TextEdit::singleline(input)
+                        .id_salt(("chat-input", to))
+                        .hint_text(w::body_m(t, hint(env, to), t.text_faint))
+                        .font(egui::FontId::new(t.typography.body_m.size, t.typography.body_m.weight.family()))
+                        .text_color(t.text)
+                        .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .desired_width(edit_width),
+                )
+                .with_edit_menu();
+            edit_rect = te.rect;
+            edit_id = Some(te.id);
+            if te.has_focus() && let Some(o) = super::media::incoming(ui, true, false) {
+                mem.outgoing = Some(o);
+            }
+            if preview.as_deref() == Some("slash") {
+                te.request_focus();
+            }
+            if let ChatTarget::Friend(friend) = to && before == 0 && !input.is_empty() {
+                env.client.send(Command::Typing { to: friend });
+            }
+            let popup_open = model::chat::typing_command(input).is_some() || model::chat::store_command(input).is_some();
+            if te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !popup_open {
+                submit = true;
+            }
+
+            let smile = w::icon_button(ui, t, icons::SMILEY, t!("Emoticons, stickers and effects"), false, 0);
+            let picker_id = egui::Id::unique(("chat-picker", to));
+            if preview.as_deref() == Some("picker") {
+                egui::Popup::open_id(ui.ctx(), picker_id);
+            }
+            egui::Popup::menu(&smile).id(picker_id).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| picker(ui, t, env, to, input, mem));
+            submit |= w::icon_button(ui, t, icons::SEND, t!("Send"), false, 0).clicked();
         });
     });
     // Slash commands and `/store` suggestions over the box.
@@ -189,7 +182,7 @@ pub(crate) fn send(env: &Env, to: ChatTarget, input: &mut String, mem: &mut Chat
     }
     // A quote from a message's menu is markup; only what's typed is escaped.
     let (quote, typed) = model::chat::split_quote(input);
-    let typed = model::chat::compose(typed);
+    let typed = model::chat::compose(typed, |name| owns(env, name));
     for part in model::chat::rich(&typed) {
         if let model::chat::Part::Emoticon(name) = part && owns(env, &name) {
             remember(mem, &name, false);

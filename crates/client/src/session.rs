@@ -1490,29 +1490,12 @@ async fn online(
                     let _ = conn.send(emsg::CLIENT_GET_EMOTICON_LIST, &CMsgClientGetEmoticonList {});
                 }
                 Some(Command::SendChatImage { to, path }) => {
-                    let (conn, me) = (st.conn.clone(), st.me);
                     st.with_web(sink, move |web, sink| async move {
                         let result = async {
                             let web = web?;
                             let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
                             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "image.png".into());
-                            let (url, w, h) = crate::chat::upload_image(&web, to, bytes, &name).await?;
-                            let text = model::chat::image(&url, w, h);
-                            match to {
-                                crate::ChatTarget::Friend(friend) => {
-                                    let r: CFriendMessagesSendMessageResponse = conn
-                                        .call(
-                                            "FriendMessages.SendMessage#1",
-                                            &CFriendMessagesSendMessageRequest { steamid: Some(friend), chat_entry_type: Some(1), message: Some(text.clone()), contains_bbcode: Some(true), ..Default::default() },
-                                        )
-                                        .await
-                                        .map_err(|e| e.to_string())?;
-                                    let (plain, invite) = model::chat::parse(&text);
-                                    sink(Event::Message(model::ChatMessage { friend, from: me, text: plain, time: r.server_timestamp() as u64, invite, raw: text, ordinal: r.ordinal(), reactions: Vec::new() }));
-                                }
-                                crate::ChatTarget::Group { group, room } => sink(Event::GroupMessage(crate::groupchat::send(&conn, me, group, room, &text).await?)),
-                            }
-                            Ok::<(), String>(())
+                            crate::chat::upload_image(&web, to, bytes, &name).await
                         }
                         .await;
                         sink(Event::ChatImageSent { to, result });
@@ -2128,7 +2111,7 @@ impl Online {
             let r: Result<CFriendMessagesSendMessageResponse, _> = conn
                 .call(
                     "FriendMessages.SendMessage#1",
-                    &CFriendMessagesSendMessageRequest { steamid: Some(to), chat_entry_type: Some(1), message: Some(text.clone()), contains_bbcode: Some(text.starts_with('/') || text.contains('[')), ..Default::default() },
+                    &CFriendMessagesSendMessageRequest { steamid: Some(to), chat_entry_type: Some(1), message: Some(text.clone()), contains_bbcode: Some(true), ..Default::default() },
                 )
                 .await;
             match r {

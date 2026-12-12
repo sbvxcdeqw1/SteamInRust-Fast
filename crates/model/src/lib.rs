@@ -2342,7 +2342,7 @@ pub mod chat {
         match name {
             "emoticon" => {
                 let n = inner_text();
-                let n = n.trim_matches(':').to_string();
+                let n = n.trim_matches([':', 'ː']).to_string();
                 if !n.is_empty() {
                     out.push(Part::Emoticon(n));
                 }
@@ -2427,7 +2427,7 @@ pub mod chat {
                 if !text.is_empty() {
                     out.push(Part::Text(std::mem::take(&mut text)));
                 }
-                out.push(Part::Emoticon(name));
+                out.push(Part::Emoticon(name.to_string()));
                 rest = &rest[len..];
                 continue;
             }
@@ -2454,27 +2454,18 @@ pub mod chat {
         }
     }
 
-    /// The first `:name:` in `s`: where, how long, and the name. Names are
-    /// letters, digits and `_`, with at least one letter (so times like
-    /// 12:30:45 stay text).
-    fn emoticon_at(s: &str) -> Option<(usize, usize, String)> {
-        let b = s.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b':' {
-                let mut j = i + 1;
-                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
-                    j += 1;
-                }
-                if j < b.len() && b[j] == b':' && j - i > 2 && b[i + 1..j].iter().any(|c| c.is_ascii_alphabetic()) {
-                    return Some((i, j + 1 - i, s[i + 1..j].to_string()));
-                }
-                i = j.max(i + 1);
-            } else {
-                i += 1;
+    /// Find a composer shortcut or a Steam emoticon, leaving timestamps as text.
+    fn emoticon_at(s: &str) -> Option<(usize, usize, &str)> {
+        s.char_indices().find_map(|(start, delimiter)| {
+            if !matches!(delimiter, ':' | 'ː') {
+                return None;
             }
-        }
-        None
+            let rest = &s[start + delimiter.len_utf8()..];
+            let len = rest.bytes().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')).count();
+            let name = &rest[..len];
+            (rest[len..].starts_with(delimiter) && name.bytes().any(|c| c.is_ascii_alphabetic()))
+                .then_some((start, len + 2 * delimiter.len_utf8(), name))
+        })
     }
 
     fn merge(parts: Vec<Part>) -> Vec<Part> {
@@ -2520,14 +2511,28 @@ pub mod chat {
         format!("{ECONOMY}/roomeffect/{name}")
     }
 
-    /// Escape typed markup. Steam expands `:name:` emoticons and slash commands.
-    pub fn compose(input: &str) -> String {
-        escape(input.trim())
+    /// Escape typed markup and encode owned emoticons using Steam's U+02D0 delimiter.
+    pub fn compose(input: &str, owned: impl Fn(&str) -> bool) -> String {
+        let mut rest = input.trim();
+        let mut out = String::with_capacity(rest.len());
+        while let Some((start, len, name)) = emoticon_at(rest) {
+            out.push_str(&escape(&rest[..start]));
+            if owned(name) {
+                out.push('ː');
+                out.push_str(name);
+                out.push('ː');
+            } else {
+                out.push_str(&rest[start..start + len]);
+            }
+            rest = &rest[start + len..];
+        }
+        out.push_str(&escape(rest));
+        out
     }
 
     /// `[` → `\[`, so Steam shows it instead of reading a tag.
     pub fn escape(s: &str) -> String {
-        s.replace('[', "\\[")
+        s.replace('\\', "\\\\").replace('[', "\\[")
     }
 
     /// A sticker message.
@@ -2618,9 +2623,11 @@ pub mod chat {
 
         #[test]
         fn composing() {
-            assert_eq!(compose("hi :steamhappy: [b]x[/b]"), r"hi :steamhappy: \[b]x\[/b]");
-            assert_eq!(compose("  :steambored: :blowmeup:  "), ":steambored: :blowmeup:");
-            assert_eq!(rich(&compose("a [x] :steamhappy:")), vec![Part::Text("a [x] ".into()), Part::Emoticon("steamhappy".into())]);
+            let owned = |name: &str| matches!(name, "steambored" | "blowmeup" | "with-dash");
+            assert_eq!(compose("hi :steamhappy: [b]x[/b]", owned), r"hi :steamhappy: \[b]x\[/b]");
+            assert_eq!(compose("  :steambored: :blowmeup:  ", owned), "ːsteamboredː ːblowmeupː");
+            assert_eq!(rich(&compose("а [x] :with-dash:", owned)), vec![Part::Text("а [x] ".into()), Part::Emoticon("with-dash".into())]);
+            assert_eq!(rich("ːblowmeupː"), vec![Part::Emoticon("blowmeup".into())]);
             assert_eq!(typing_command("/co"), Some("co"));
             assert_eq!(typing_command("/code x"), None);
             assert_eq!(store_command("/store portal 2"), Some("portal 2"));
@@ -2629,7 +2636,7 @@ pub mod chat {
             // A quote stays a quote when sent; what's typed after it is escaped.
             let typed = format!("{}my [reply]", quote("Ferris", "a [b]"));
             let (q, rest) = split_quote(&typed);
-            assert_eq!(rich(&format!("{q}{}", compose(rest))).first(), Some(&Part::Quote { author: "Ferris".into(), parts: vec![Part::Text("a [b]".into())] }));
+            assert_eq!(rich(&format!("{q}{}", compose(rest, owned))).first(), Some(&Part::Quote { author: "Ferris".into(), parts: vec![Part::Text("a [b]".into())] }));
             assert_eq!(rest, "\nmy [reply]");
             assert_eq!(split_quote("no quote"), ("", "no quote"));
             assert_eq!(split_quote("[quote=x]never closed"), ("", "[quote=x]never closed"));

@@ -105,7 +105,7 @@ pub async fn report(conn: &Connection, me: SteamId, to: ChatTarget, from: SteamI
 /// most used first.
 pub fn emoticons(list: &CMsgClientEmoticonList) -> Emoticons {
     let mut e = Emoticons {
-        emoticons: list.emoticons.iter().map(|x| OwnedEmote { name: x.name().trim_matches(':').to_string(), app_id: x.appid(), last_used: x.time_last_used(), use_count: x.use_count() }).collect(),
+        emoticons: list.emoticons.iter().map(|x| OwnedEmote { name: x.name().trim_matches([':', 'ː']).to_string(), app_id: x.appid(), last_used: x.time_last_used(), use_count: x.use_count() }).collect(),
         stickers: list.stickers.iter().map(|x| OwnedEmote { name: x.name().to_string(), app_id: x.appid(), last_used: x.time_last_used(), use_count: x.use_count() }).collect(),
         effects: list.effects.iter().map(|x| OwnedEmote { name: x.name().to_string(), app_id: x.appid(), ..Default::default() }).collect(),
     };
@@ -186,102 +186,126 @@ fn mime(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// The first string named `key` anywhere in a JSON answer.
-fn find_str(v: &serde_json::Value, key: &str) -> Option<String> {
-    match v {
-        serde_json::Value::Object(m) => m.get(key).and_then(|x| x.as_str()).map(String::from).or_else(|| m.values().find_map(|x| find_str(x, key))),
-        serde_json::Value::Array(a) => a.iter().find_map(|x| find_str(x, key)),
-        _ => None,
+#[derive(serde::Deserialize)]
+struct UploadTicket {
+    timestamp: serde_json::Value,
+    hmac: String,
+    result: UploadSlot,
+}
+
+#[derive(serde::Deserialize)]
+struct UploadSlot {
+    ugcid: serde_json::Value,
+    url_host: String,
+    url_path: String,
+    use_https: serde_json::Value,
+    request_headers: Vec<UploadHeader>,
+}
+
+#[derive(serde::Deserialize)]
+struct UploadHeader {
+    name: String,
+    value: String,
+}
+
+fn upload_field(value: &serde_json::Value) -> Result<String, String> {
+    match value {
+        serde_json::Value::String(value) if !value.is_empty() => Ok(value.clone()),
+        serde_json::Value::Number(value) if value.is_u64() => Ok(value.to_string()),
+        _ => Err("Steam returned an invalid upload identifier".into()),
     }
 }
 
-/// Upload a picture for a chat the way Steam's chat does (ask for an
-/// upload slot, put the file there, confirm it), and answer its address
-/// and size, for the `[img]` message.
-///
-/// Not tried against Steam yet (testing it sends a real picture): if Steam
-/// changed a field, this fails with Steam's answer rather than sending
-/// anything half-done.
-pub async fn upload_image(web: &Web, to: ChatTarget, bytes: Vec<u8>, file_name: &str) -> Result<(String, u32, u32), String> {
+async fn upload_answer(response: reqwest::Response, stage: &str) -> Result<serde_json::Value, String> {
+    let status = response.status();
+    let body = response.bytes().await.map_err(|e| format!("{stage}: {e}"))?;
+    let parsed = serde_json::from_slice::<serde_json::Value>(&body);
+    let code = parsed.as_ref().ok().and_then(|v| v.get("success"));
+    let rejected = code.is_some_and(|c| c != true && c != 1 && c != "1");
+    if !status.is_success() || rejected {
+        let detail = parsed.as_ref().ok().and_then(|v| v["message"].as_str());
+        return Err(match detail {
+            Some(message) => format!("{stage}: {message}"),
+            None if rejected => format!("{stage}: Steam rejected the upload ({})", code.unwrap()),
+            None => format!("{stage}: HTTP {status}"),
+        });
+    }
+    if body.is_empty() {
+        return Ok(serde_json::Value::Null);
+    }
+    parsed.map_err(|e| format!("{stage}: invalid Steam response ({e})"))
+}
+
+/// Commit the upload to the destination chat. Steam sends the image message
+/// and delivers the normal chat notification to both clients.
+pub async fn upload_image(web: &Web, to: ChatTarget, bytes: Vec<u8>, file_name: &str) -> Result<(), String> {
+    use reqwest::multipart::Form;
     use sha1::Digest;
+
     let mime = mime(&bytes).ok_or("That file isn't a picture Steam's chat takes (PNG, JPEG, GIF or WebP)")?;
-    let (w, h) = image::load_from_memory(&bytes).map(|i| (i.width(), i.height())).map_err(|e| format!("Couldn't read the picture: {e}"))?;
-    let sha: String = sha1::Sha1::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    let size = bytes.len().to_string();
-    let (w_s, h_s) = (w.to_string(), h.to_string());
-    let begin: serde_json::Value = web
-        .http
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .and_then(|reader| reader.into_dimensions().map_err(std::io::Error::other))
+        .map_err(|e| format!("Couldn't read the picture: {e}"))?;
+    let sha = format!("{:x}", sha1::Sha1::digest(&bytes));
+    let form = || Form::new()
+        .text("sessionid", web.session_id.clone())
+        .text("l", "english")
+        .text("file_name", file_name.to_owned())
+        .text("file_sha", sha.clone())
+        .text("file_image_width", width.to_string())
+        .text("file_image_height", height.to_string())
+        .text("file_type", mime);
+
+    let stage = "Couldn't start the Steam upload";
+    let response = web.http
         .post(format!("{COMMUNITY}/chat/beginfileupload/?l=english"))
-        .form(&[
-            ("sessionid", web.session_id.as_str()),
-            ("l", "english"),
-            ("file_size", &size),
-            ("file_name", file_name),
-            ("file_sha", &sha),
-            ("file_image_width", &w_s),
-            ("file_image_height", &h_s),
-            ("file_type", mime),
-        ])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| format!("Steam's upload answer: {e}"))?;
-    let r = begin.get("result").ok_or_else(|| format!("Steam didn't open an upload: {begin}"))?;
-    let get = |k: &str| r.get(k).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).filter(|s| !s.is_empty() && s != "null");
-    let (Some(ugcid), Some(timestamp), Some(host), Some(path)) = (get("ugcid"), get("timestamp"), get("url_host"), get("url_path")) else {
-        return Err(format!("Steam's upload answer is missing parts: {r}"));
-    };
-    // Steam stopped sending `hmac` (its answer is the slot alone); the
-    // commit goes without it then, like Steam's web chat.
-    let hmac = get("hmac").unwrap_or_default();
-    // `use_https` comes as 1 / 0 (or true / false).
-    let https = r.get("use_https").map(|v| v.as_bool().unwrap_or_else(|| v.as_i64() != Some(0))).unwrap_or(true);
-    let mut put = web.http.put(format!("{}://{host}{path}", if https { "https" } else { "http" })).body(bytes);
-    for hd in r.get("request_headers").and_then(|v| v.as_array()).into_iter().flatten() {
-        let (Some(n), Some(v)) = (hd.get("name").and_then(|x| x.as_str()), hd.get("value").and_then(|x| x.as_str())) else { continue };
-        if !n.eq_ignore_ascii_case("content-length") {
-            put = put.header(n, v);
+        .multipart(form().text("file_size", bytes.len().to_string()))
+        .send().await.map_err(|e| format!("{stage}: {e}"))?;
+    let ticket: UploadTicket = serde_json::from_value(upload_answer(response, stage).await?)
+        .map_err(|e| format!("{stage}: invalid upload ticket ({e})"))?;
+    let timestamp = upload_field(&ticket.timestamp)?;
+    let ugcid = upload_field(&ticket.result.ugcid)?;
+    let slot = ticket.result;
+    if slot.use_https != true && slot.use_https != 1 && slot.use_https != "1" {
+        return Err("Steam didn't provide an HTTPS upload address".into());
+    }
+    let url = reqwest::Url::parse(&format!("https://{}{}", slot.url_host, slot.url_path))
+        .map_err(|_| "Steam provided an invalid upload address")?;
+    if !url.username().is_empty() || url.password().is_some() || !slot.url_path.starts_with('/') {
+        return Err("Steam provided an invalid upload address".into());
+    }
+    let upload_http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(90))
+        .build().map_err(|e| e.to_string())?;
+    let mut put = upload_http.put(url).body(bytes);
+    for header in slot.request_headers {
+        if !header.name.eq_ignore_ascii_case("content-length") {
+            put = put.header(header.name, header.value);
         }
     }
-    let status = put.send().await.map_err(|e| e.to_string())?.status();
-    if !status.is_success() {
-        return Err(format!("The picture didn't upload ({status})"));
-    }
-    let (friend, group, room) = match to {
-        ChatTarget::Friend(f) => (f.to_string(), String::new(), String::new()),
-        ChatTarget::Group { group, room } => (String::new(), group.to_string(), room.to_string()),
+    let uploaded = put.send().await;
+    let success = uploaded.as_ref().is_ok_and(|r| r.status().is_success());
+    let commit = form()
+        .text("success", if success { "1" } else { "0" })
+        .text("ugcid", ugcid)
+        .text("timestamp", timestamp)
+        .text("hmac", ticket.hmac)
+        .text("spoiler", "0");
+    let commit = match to {
+        ChatTarget::Friend(friend) => commit.text("friend_steamid", friend.to_string()),
+        ChatTarget::Group { group, room } => commit.text("chat_group_id", group.to_string()).text("chat_id", room.to_string()),
     };
-    let commit: serde_json::Value = web
-        .http
-        .post(format!("{COMMUNITY}/chat/commitfileupload/"))
-        .form(&[
-            ("sessionid", web.session_id.as_str()),
-            ("l", "english"),
-            ("file_name", file_name),
-            ("file_sha", &sha),
-            ("success", "1"),
-            ("ugcid", &ugcid),
-            ("file_type", mime),
-            ("time", &timestamp),
-            ("hmac", &hmac),
-            ("friend_steamid", &friend),
-            ("chat_group_id", &group),
-            ("chat_id", &room),
-            ("spoiler", "0"),
-        ])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| format!("Steam's answer to the upload: {e}"))?;
-    if commit.get("success").and_then(|v| v.as_i64()).is_some_and(|s| s != 1) {
-        return Err(format!("Steam didn't take the picture: {commit}"));
+    let confirmed = web.http.post(format!("{COMMUNITY}/chat/commitfileupload/"))
+        .multipart(commit).send().await;
+    let uploaded = uploaded.map_err(|e| format!("Couldn't upload the picture to Steam: {}", e.without_url()))?;
+    if !success {
+        return Err(format!("Couldn't upload the picture to Steam: HTTP {}", uploaded.status()));
     }
-    let url = find_str(&commit, "url").unwrap_or_else(|| format!("https://images.steamusercontent.com/ugc/{ugcid}/{}/", sha.to_uppercase()));
-    Ok((url, w, h))
+    let stage = "Couldn't confirm the Steam upload";
+    upload_answer(confirmed.map_err(|e| format!("{stage}: {e}"))?, stage).await?;
+    Ok(())
 }
 
 /// Your newest screenshot (Steam keeps them in
@@ -341,8 +365,21 @@ mod tests {
     }
 
     #[test]
-    fn finds_nested_urls() {
-        let v: serde_json::Value = serde_json::from_str(r#"{"success":1,"result":{"details":{"url":"https://images.example/u/1/"}}}"#).unwrap();
-        assert_eq!(find_str(&v, "url").as_deref(), Some("https://images.example/u/1/"));
+    fn upload_ticket_uses_top_level_commit_fields() {
+        let ticket: UploadTicket = serde_json::from_str(r#"{
+            "timestamp": 1700000000,
+            "hmac": "test-signature",
+            "result": {
+                "ugcid": "1234567890123456789",
+                "url_host": "example.com",
+                "url_path": "/picture",
+                "use_https": true,
+                "request_headers": [{"name": "content-type", "value": "image/png"}]
+            }
+        }"#).unwrap();
+        assert_eq!(upload_field(&ticket.timestamp).unwrap(), "1700000000");
+        assert_eq!(ticket.hmac, "test-signature");
+        assert_eq!(upload_field(&ticket.result.ugcid).unwrap(), "1234567890123456789");
+        assert_eq!(ticket.result.request_headers[0].value, "image/png");
     }
 }

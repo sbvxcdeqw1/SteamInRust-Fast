@@ -128,6 +128,10 @@ fn inline(ui: &mut Ui, r: &mut Ctx, parts: &[&Part]) {
         return;
     }
     let t = r.t;
+    if let [Part::Text(text)] = parts {
+        ui.add(egui::Label::new(RichText::new(text).font(text_font(t)).color(t.text)).wrap());
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
         for p in parts {
