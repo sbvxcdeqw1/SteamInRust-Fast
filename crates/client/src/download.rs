@@ -518,7 +518,8 @@ fn write_shared_manifest(path: &std::path::Path, old: Option<&vdf::Obj>, app_id:
         .with("SizeOnDisk", size.to_string())
         .with_obj("InstalledDepots", installed)
         .with_obj("InstallScripts", list);
-    std::fs::write(path, vdf::write(&vdf::Obj::default().with_obj("AppState", state)))
+    let doc = vdf::Obj::default().with_obj("AppState", state);
+    local::write_atomic(path, vdf::write(&doc).as_bytes())
 }
 
 /// Marks a game folder this client created for a download that hasn't
@@ -743,7 +744,7 @@ fn write_app_manifest(req: &InstallRequest, app: &OwnedApp, install_dir: &str, d
     }
     let state = state.with_obj("UserConfig", user.clone()).with_obj("MountedConfig", user);
     let doc = vdf::Obj::default().with_obj("AppState", state);
-    std::fs::write(req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id)), vdf::write(&doc))
+    local::write_atomic(&req.library.join("steamapps").join(format!("appmanifest_{}.acf", app.app_id)), vdf::write(&doc).as_bytes())
 }
 
 #[cfg(test)]

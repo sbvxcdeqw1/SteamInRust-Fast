@@ -21,6 +21,7 @@ pub(super) struct MarketSearch {
     start: u32,
     /// What was last asked for: (query, game, start).
     asked: Option<(String, Option<AppId>, u32)>,
+    request_id: u64,
     selected: Option<MarketResult>,
     /// Only this game's trading cards.
     cards: Option<AppId>,
@@ -76,7 +77,9 @@ impl Inventory {
             ui.ctx().request_repaint_after(delay);
         } else if self.market.asked.as_ref() != Some(&want) {
             self.market.asked = Some(want.clone());
-            ctx.send(Command::MarketSearch { query: want.0.clone(), app: want.1, start: want.2 });
+            let next = ctx.state.market_search.as_ref().map_or(0, |answer| answer.request_id).max(self.market.request_id) + 1;
+            self.market.request_id = next;
+            ctx.send(Command::MarketSearch { request_id: next, query: want.0.clone(), app: want.1, start: want.2 });
         }
         let signed_in = ctx.state.steam_id != 0;
         if signed_in && !self.listings_requested {
@@ -177,8 +180,11 @@ impl Inventory {
     /// The items found: a header row, then one row per item; clicking one
     /// opens its price history and orders under it.
     fn market_results(&mut self, ui: &mut Ui, t: &Theme, ctx: &mut Ctx, want: &(String, Option<AppId>, u32)) {
-        let answer = ctx.state.market_search.as_ref().filter(|(k, _)| k == want).map(|(_, r)| r.clone());
-        let (results, total) = match answer {
+        let answer = ctx.state.market_search.as_ref()
+            .filter(|answer| &answer.search == want
+                && (answer.request_id == self.market.request_id || (answer.request_id == 0 && crate::app::demo())))
+            .map(|answer| answer.result.clone());
+        let (results, total) = match answer.as_deref() {
             None => {
                 for _ in 0..8 {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 77.0), Sense::hover());
@@ -187,7 +193,7 @@ impl Inventory {
                 return;
             }
             Some(Err(e)) => {
-                w::empty(ui, t, icons::WARNING, t!("Couldn't search the Market"), &i18n::tr_dyn(&e));
+                w::empty(ui, t, icons::WARNING, t!("Couldn't search the Market"), &i18n::tr_dyn(e));
                 ui.vertical_centered(|ui| {
                     if w::button(ui, t, Some(icons::REFRESH), t!("Try again"), w::Kind::Secondary, w::Size::Sm).clicked() {
                         self.market.asked = None;
@@ -202,7 +208,7 @@ impl Inventory {
         if results.is_empty() {
             ui.label(w::body_m(t, t!("Nothing matches your search."), t.text_faint));
         }
-        for item in &results {
+        for item in results {
             let chosen = self.market.selected.as_ref().is_some_and(|s| s.hash_name == item.hash_name && s.app_id == item.app_id);
             if result_row(ui, t, item, chosen).clicked() {
                 self.market.selected = if chosen { None } else { Some(item.clone()) };

@@ -531,8 +531,19 @@ impl SteamApp {
         self.toasts.push(Toast { title: title.into(), body: body.into(), until: now + 5.0 });
     }
 
+    fn reload_local(&mut self) {
+        let fresh = match crate::demo::fake_library_path() {
+            Some(dir) => local::load_with(Some(dir), &[]),
+            None => client::store::load_local(Some(self.local.steam_root.clone())),
+        };
+        if let Ok(local) = fresh {
+            self.local = local;
+        }
+    }
+
     fn drain_events(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let now = ctx.input(|i| i.time);
+        let frame_start = std::time::Instant::now();
         while let Ok(e) = self.events.try_recv() {
             // Toast-worthy things are decided before state changes.
             if let Event::Message(m) = &e {
@@ -609,6 +620,11 @@ impl SteamApp {
                     self.login.on_failed();
                 }
                 Event::AccountInfo { .. } => self.saved = client::store::load(),
+                Event::DownloadFinished { result: Ok(_), .. } => {
+                    // The installer has written the manifest. Refresh it before
+                    // extensions handle the success event or draw their buttons.
+                    self.reload_local();
+                }
                 Event::GameStarted { app_id } => {
                     let env = Env { state: &self.state, local: &self.local, theme: &self.prefs.theme, zoom: self.prefs.zoom, client: &self.client, actions: &mut *actions };
                     let allowed = self.registry.with_ext::<crate::builtin::library::Library, _>("library", env, |lib, _| lib.game_overlay_enabled(*app_id)).unwrap_or(true);
@@ -621,13 +637,7 @@ impl SteamApp {
                     if self.overlay.game.is_some_and(|(id, _)| id == *app_id) {
                         self.overlay.game_stopped();
                     }
-                    let fresh = match crate::demo::fake_library_path() {
-                        Some(dir) => local::load_with(Some(dir), &[]),
-                        None => client::store::load_local(Some(self.local.steam_root.clone())),
-                    };
-                    if let Ok(l) = fresh {
-                        self.local = l;
-                    }
+                    self.reload_local();
                 }
                 Event::Error(msg) => {
                     match self.launch_popup.as_mut().filter(|p| matches!(p.stage, crate::launch_popup::Stage::Launching)) {
@@ -655,6 +665,10 @@ impl SteamApp {
                 actions: &mut *actions,
             };
             self.registry.broadcast(&e, env);
+            if frame_start.elapsed() >= std::time::Duration::from_millis(8) {
+                ctx.request_repaint();
+                break;
+            }
         }
         // Timers (plugins' on_tick, their web replies).
         let env = Env {
@@ -780,9 +794,7 @@ impl SteamApp {
                 }
                 Action::OpenChat(id) => self.friends_window.show(crate::friends_window::Pane::Chat(id)),
                 Action::ReloadLocal => {
-                    if let Ok(l) = client::store::load_local(Some(self.local.steam_root.clone())) {
-                        self.local = l;
-                    }
+                    self.reload_local();
                 }
                 Action::MarkRead(id) => {
                     self.state.unread.remove(&id);

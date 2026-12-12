@@ -212,7 +212,7 @@ pub enum Command {
     /// Search the Community Market (`app`: one game only; `start`: paging).
     /// Search the Community Market. A query of `cards:<appid>` lists that
     /// game's trading cards (Steam's own filters, like its Market page).
-    MarketSearch { query: String, app: Option<AppId>, start: u32 },
+    MarketSearch { request_id: u64, query: String, app: Option<AppId>, start: u32 },
     LoadNotifications,
     /// Mark notifications as read (empty = all).
     MarkNotificationsRead { ids: Vec<u64> },
@@ -438,7 +438,7 @@ impl std::fmt::Debug for Command {
             Command::LoadProfileReviews { steam_id } => f.debug_struct("LoadProfileReviews").field("steam_id", steam_id).finish(),
             Command::LoadProfileShowcases { steam_id, .. } => f.debug_struct("LoadProfileShowcases").field("steam_id", steam_id).finish(),
             Command::LoadProfileGroups { steam_id } => f.debug_struct("LoadProfileGroups").field("steam_id", steam_id).finish(),
-            Command::MarketSearch { query, app, start } => f.debug_struct("MarketSearch").field("query", query).field("app", app).field("start", start).finish(),
+            Command::MarketSearch { request_id, query, app, start } => f.debug_struct("MarketSearch").field("request_id", request_id).field("query", query).field("app", app).field("start", start).finish(),
             Command::LoadNotifications => f.write_str("LoadNotifications"),
             Command::MarkNotificationsRead { ids } => f.debug_struct("MarkNotificationsRead").field("ids", ids).finish(),
             Command::LoadSupportTickets => f.write_str("LoadSupportTickets"),
@@ -696,7 +696,7 @@ pub enum Event {
     ProfileShowcases { steam_id: SteamId, language: String, result: Result<Vec<model::ProfileShowcase>, String> },
     ProfileGroups { steam_id: SteamId, result: Result<Vec<model::ProfileGroup>, String> },
     /// Market search results: (query, game, start) they're for, then (results, total).
-    MarketSearch { query: String, app: Option<AppId>, start: u32, result: Result<(Vec<model::MarketResult>, u32), String> },
+    MarketSearch { request_id: u64, query: String, app: Option<AppId>, start: u32, result: Result<(Vec<model::MarketResult>, u32), String> },
     /// Your review of a game (`None`: not written).
     MyReview { app_id: AppId, result: Result<Option<model::MyReview>, String> },
     /// Friends' reviews of a game, (friend, review).

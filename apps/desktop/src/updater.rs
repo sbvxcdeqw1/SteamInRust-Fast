@@ -755,9 +755,30 @@ async fn fetch_part(client: &reqwest::Client, url: &str, part: &std::path::Path,
     if have > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
     }
-    let mut resp = req.send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let content_range = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|value| value.to_str().ok());
+    if have > 0 && resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let length = content_range.and_then(|range| range.strip_prefix("bytes */")).and_then(|length| length.parse::<u64>().ok());
+        if length == Some(have) {
+            // The download finished before an interruption. The caller verifies its checksum.
+            return Ok(());
+        }
+        std::fs::remove_file(part).map_err(|e| e.to_string())?;
+        return Err("the server rejected the saved download position".into());
+    }
     // 206: the rest of the file; 200: the server sent all of it again.
     let resumed = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if resumed {
+        let offset = content_range.and_then(|range| range.strip_prefix("bytes "))
+            .and_then(|range| range.split_once('-')).and_then(|(offset, _)| offset.parse::<u64>().ok());
+        if have == 0 || offset != Some(have) {
+            if have > 0 {
+                std::fs::remove_file(part).map_err(|e| e.to_string())?;
+            }
+            return Err("the server returned a different download position".into());
+        }
+    }
+    let mut resp = resp.error_for_status().map_err(|e| e.to_string())?;
     let start = if resumed { have } else { 0 };
     tracing::info!("update download: {} at {} KB", if resumed { "continuing" } else { "starting" }, start / 1024);
     let total = start.saturating_add(resp.content_length().unwrap_or(0));
@@ -1059,6 +1080,36 @@ pub fn settings_ui(ui: &mut Ui, t: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::{ApiAsset, ApiRelease, from_release, plain, version_in};
+
+    #[test]
+    fn rejected_resume_keeps_only_a_complete_partial_file() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let part = std::env::temp_dir().join(format!("sir-update-range-{}.part", std::process::id()));
+        for (range, complete) in [("bytes */4", true), ("bytes */2", false)] {
+            std::fs::write(&part, b"test").unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                let mut saw_range = false;
+                while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                    saw_range |= line.trim_end().eq_ignore_ascii_case("range: bytes=4-");
+                    line.clear();
+                }
+                assert!(saw_range);
+                write!(socket, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: {range}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            let client = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(5)).build().unwrap();
+            let result = super::block_on(super::fetch_part(&client, &url, &part, &|_| {}));
+            assert_eq!(result.is_ok(), complete);
+            assert_eq!(part.exists(), complete);
+            server.join().unwrap();
+        }
+    }
 
     #[test]
     fn update_requires_the_matching_installer_and_checksums() {

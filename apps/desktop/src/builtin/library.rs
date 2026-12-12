@@ -473,8 +473,15 @@ impl Extension for Library {
                 self.seen_finished.insert(*app_id);
                 match result {
                     Ok(_) => {
-                        ctx.toast(t!("{name} is ready to play", name = ctx.state.app_name(*app_id).unwrap_or_default()));
-                        ctx.act(extensions::Action::ReloadLocal);
+                        self.builds.remove(app_id);
+                        let name = ctx.state.app_name(*app_id).unwrap_or_default();
+                        let ready = ctx.local.games.iter().find(|g| g.app_id == *app_id)
+                            .is_some_and(|g| g.state == model::InstallState::Installed && !self.needs_update(ctx, g));
+                        if ready {
+                            ctx.toast(t!("{name} is ready to play", name = name));
+                        } else {
+                            ctx.toast(t!("{name}: download completed", name = name));
+                        }
                         self.shortcut_for_finished(ctx, *app_id);
                     }
                     Err(e) => ctx.toast(t!("Download failed: {error}", error = e)),

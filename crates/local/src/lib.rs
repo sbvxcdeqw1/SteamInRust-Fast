@@ -10,7 +10,9 @@ pub mod screenshots;
 use model::{AppId, InstallState, InstalledGame, LocalAccount};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -23,6 +25,23 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Readers see the previous file or its fully written replacement.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing filename"))?;
+    let mut temporary = name.to_os_string();
+    temporary.push(format!(".{}-{}.sir-tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let temporary = path.with_file_name(temporary);
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
 
 /// Snapshot of everything we know about the local install.
 #[derive(Debug, Clone, Default)]
@@ -135,18 +154,30 @@ pub fn load_with(steam_root: Option<PathBuf>, extra: &[PathBuf]) -> Result<Local
         .unwrap_or_default();
     let root = root.unwrap_or_default();
 
-    let mut games: Vec<InstalledGame> = libraries
-        .iter()
-        .flat_map(|lib| scan_library(lib))
-        .collect();
+    let mut games: Vec<InstalledGame> = Vec::new();
+    let mut by_app = HashMap::<AppId, usize>::new();
+    for game in libraries.iter().flat_map(|lib| scan_library(lib)) {
+        match by_app.entry(game.app_id) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(games.len());
+                games.push(game);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                let existing = &mut games[*slot.get()];
+                // A move or reinstall can leave a manifest in the old library.
+                if !existing.install_dir.is_dir() && game.install_dir.is_dir() {
+                    *existing = game;
+                }
+            }
+        }
+    }
     for g in &mut games {
         if let Some(u) = usage.get(&g.app_id) {
             g.playtime_minutes = u.playtime_minutes;
             g.last_played = u.last_played.or(g.last_played);
         }
     }
-    games.sort_by_key(|g| g.name.to_lowercase());
-    games.dedup_by_key(|g| g.app_id);
+    games.sort_by_cached_key(|g| g.name.to_lowercase());
 
     Ok(LocalState { steam_root: root, libraries, games, accounts })
 }
@@ -485,6 +516,50 @@ pub fn open_folder(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_manifests_prefer_the_library_with_the_game_files() {
+        let base = std::env::temp_dir().join(format!("sir-local-duplicates-{}", std::process::id()));
+        let root = base.join("steam");
+        let extra = base.join("games");
+        let library_list = root.join("steamapps/libraryfolders.vdf");
+        let make = |library: &Path, id: AppId, title: &str| {
+            let dir = library.join("steamapps");
+            fs::create_dir_all(&dir).unwrap();
+            let manifest = dir.join(format!("appmanifest_{id}.acf"));
+            let app = vdf::Obj::default().with("appid", id.to_string()).with("name", title)
+                .with("installdir", title).with("StateFlags", "4");
+            fs::write(&manifest, vdf::write(&vdf::Obj::default().with_obj("AppState", app))).unwrap();
+            manifest
+        };
+        let stale = make(&root, 570, "A Old Dota 2");
+        let unrelated = make(&root, 730, "Counter-Strike 2");
+        let current = make(&extra, 570, "Dota 2");
+        let files = extra.join("steamapps/common/Dota 2");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(&library_list, vdf::write(&vdf::Obj::default().with_obj("libraryfolders",
+            vdf::Obj::default().with_obj("0", vdf::Obj::default().with("path", root.to_string_lossy()))))).unwrap();
+        let local = load_with(Some(root.clone()), std::slice::from_ref(&extra)).unwrap();
+        assert_eq!(local.games.len(), 2);
+        let installed = local.games.iter().find(|g| g.app_id == 570).unwrap();
+        assert_eq!(installed.install_dir, files);
+        for file in [stale, unrelated, current, library_list] {
+            fs::remove_file(file).unwrap();
+        }
+        for dir in [files, extra.join("steamapps/common"), extra.join("steamapps"), extra,
+            root.join("steamapps"), root, base] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let path = std::env::temp_dir().join(format!("sir-local-atomic-{}", std::process::id()));
+        fs::write(&path, "original").unwrap();
+        write_atomic(&path, b"replacement").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn rejects_unsafe_installdir_in_appmanifest() {

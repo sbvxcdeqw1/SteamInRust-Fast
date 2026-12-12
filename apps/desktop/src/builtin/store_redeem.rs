@@ -197,7 +197,7 @@ enum Act {
 
 impl Store {
     /// Keep the balance and what you own up to date for the items shown.
-    pub(super) fn wallet_tick(&mut self, ctx: &mut Ctx, items: &[RewardItem]) {
+    pub(super) fn wallet_tick(&mut self, ctx: &mut Ctx, items: &[&RewardItem]) {
         let me = ctx.state.steam_id;
         if self.points.wallet.account != me {
             self.points.wallet = Wallet { account: me, ..Default::default() };

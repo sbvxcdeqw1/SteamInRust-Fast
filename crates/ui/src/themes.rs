@@ -117,13 +117,14 @@ pub fn builtins() -> Vec<Theme> {
 /// it names (see [`load_dir`]).
 pub fn parse(text: &str) -> Result<Theme, String> {
     let own: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-    let parent = own.get("extends").and_then(|v| v.as_str()).unwrap_or(DEFAULT_ID).to_string();
     for key in ["id", "name"] {
         if !own.get(key).is_some_and(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())) {
             return Err(format!("a theme needs its own `{key}`"));
         }
     }
-    let mut base = resolved_table(&parent, 0)?;
+    let implicit_parent = if own.get("id").and_then(|v| v.as_str()) == Some(BASE_ID) { BASE_ID } else { DEFAULT_ID };
+    let parent = own.get("extends").and_then(|v| v.as_str()).unwrap_or(implicit_parent);
+    let mut base = resolved_table(parent, 0)?;
     // The preview picture belongs to the theme it came from.
     base.remove("preview");
     merge(&mut base, own);

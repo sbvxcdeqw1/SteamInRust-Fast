@@ -3,7 +3,7 @@ use i18n::t;
 use std::{collections::HashMap, sync::Arc};
 
 pub fn set_rates(ctx: &Context, rates: HashMap<String, f64>) {
-    ctx.data_mut(|data| data.insert_temp(Id::new("reference-fx-rates"), Arc::new(rates)));
+    ctx.data_mut(|data| data.insert_temp(Id::unique("reference-fx-rates"), Arc::new(rates)));
     ctx.request_repaint();
 }
 
@@ -14,7 +14,7 @@ pub fn hover(response: &Response, price: &str, iso: Option<&str>) {
     }
     let Some(iso) = iso.filter(|s| !s.is_empty()).or_else(|| price_currency(price)) else { return };
     let Some(minor) = model::parse_money(price).filter(|n| *n > 0) else { return };
-    let rates = response.ctx.data(|data| data.get_temp::<Arc<HashMap<String, f64>>>(Id::new("reference-fx-rates")));
+    let rates = response.ctx.data(|data| data.get_temp::<Arc<HashMap<String, f64>>>(Id::unique("reference-fx-rates")));
     let lines = rates.as_ref().and_then(|rates| equivalents(rates, iso, minor));
     egui::Tooltip::for_widget(response).width(160.0).show(|ui| {
         if let Some(lines) = lines {

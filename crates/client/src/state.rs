@@ -3,6 +3,14 @@
 use crate::{Event, Guard};
 use model::{AppId, ChatMessage, OwnedApp, Persona, ProfileInfo, Relationship, SteamId};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+#[derive(Debug, Clone)]
+pub struct MarketSearchResult {
+    pub request_id: u64,
+    pub search: (String, Option<AppId>, u32),
+    pub result: Arc<Result<(Vec<model::MarketResult>, u32), String>>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -105,8 +113,8 @@ pub struct State {
     pub profile_reviews: HashMap<SteamId, Result<Vec<model::ProfileReview>, String>>,
     pub profile_showcases: HashMap<SteamId, (String, Result<Vec<model::ProfileShowcase>, String>)>,
     pub profile_groups: HashMap<SteamId, Result<Vec<model::ProfileGroup>, String>>,
-    /// The latest Community Market search: (query, game, start) and its answer.
-    pub market_search: Option<((String, Option<AppId>, u32), Result<(Vec<model::MarketResult>, u32), String>)>,
+    /// The latest Community Market search to have answered.
+    pub market_search: Option<MarketSearchResult>,
     /// Your reviews, per game, once loaded (`None`: not written).
     pub my_reviews: HashMap<AppId, Result<Option<model::MyReview>, String>>,
     /// Games marked "Not interested" this session.
@@ -566,7 +574,15 @@ impl State {
             Event::ProfileGroups { steam_id, result } => {
                 self.profile_groups.insert(*steam_id, result.clone());
             }
-            Event::MarketSearch { query, app, start, result } => self.market_search = Some(((query.clone(), *app, *start), result.clone())),
+            Event::MarketSearch { request_id, query, app, start, result } => {
+                if self.market_search.as_ref().is_none_or(|last| last.request_id <= *request_id) {
+                    self.market_search = Some(MarketSearchResult {
+                        request_id: *request_id,
+                        search: (query.clone(), *app, *start),
+                        result: Arc::new(result.clone()),
+                    });
+                }
+            }
             Event::MyReview { app_id, result } => {
                 self.my_reviews.insert(*app_id, result.clone());
             }
@@ -658,5 +674,27 @@ impl State {
 
     pub fn app_name(&self, id: AppId) -> Option<&str> {
         self.apps.as_ref().and_then(|a| a.get(&id)).map(|a| a.name.as_str()).or_else(|| self.app_names.get(&id).map(|s| s.as_str()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_market_reply_cannot_replace_the_newest_search() {
+        let answer = |request_id, query: &str| Event::MarketSearch {
+            request_id,
+            query: query.to_string(),
+            app: None,
+            start: 0,
+            result: Ok((Vec::new(), 0)),
+        };
+        let mut state = State::default();
+        state.apply(&answer(2, "Tec-9"));
+        state.apply(&answer(1, "Dota 2"));
+        let latest = state.market_search.as_ref().unwrap();
+        assert_eq!(latest.request_id, 2);
+        assert_eq!(latest.search.0, "Tec-9");
     }
 }

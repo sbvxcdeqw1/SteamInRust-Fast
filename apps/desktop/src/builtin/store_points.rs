@@ -9,6 +9,7 @@ use extensions::Ctx;
 use i18n::t;
 use model::AppId;
 use std::collections::HashMap;
+use std::sync::Arc;
 use store::points::{RewardItem, RewardPage, class};
 use ui::{Theme, icons, widgets as w};
 
@@ -69,7 +70,7 @@ pub(super) fn kind_name(c: u32) -> &'static str {
 pub(super) struct Points {
     pub shelf: Shelf,
     /// Pages loaded for the open list, in order.
-    pages: Vec<Shared<RewardPage>>,
+    pages: Vec<Shared<Arc<RewardPage>>>,
     /// The open list's key (what was asked for), to start over when it changes.
     key: Option<(Shelf, Vec<AppId>)>,
     /// A few items per game, for game pages.
@@ -153,7 +154,7 @@ impl Store {
             _ => Vec::new(),
         };
         let api = self.api.clone();
-        let slot = self.fetch(async move { api.reward_items(&classes, &apps, cursor.as_deref(), PAGE).await });
+        let slot = self.fetch(async move { api.reward_items(&classes, &apps, cursor.as_deref(), PAGE).await.map(Arc::new) });
         self.points.pages.push(slot);
     }
 
@@ -231,7 +232,7 @@ impl Store {
             Shelf::Game(id) => self.details(id).map(|d| d.name).unwrap_or_else(|| t!("This game").to_string()),
             Shelf::Kind(c) => groups().into_iter().flat_map(|g| g.1).find(|(s, _)| *s == Shelf::Kind(c)).map(|(_, n)| n.to_string()).unwrap_or_default(),
         };
-        let pages: Vec<Option<Result<RewardPage, String>>> = self
+        let pages: Vec<Option<Result<Arc<RewardPage>, String>>> = self
             .points
             .pages
             .iter()
@@ -241,7 +242,7 @@ impl Store {
                 Load::Failed(e) => Some(Err(e.clone())),
             })
             .collect();
-        let items: Vec<RewardItem> = pages.iter().flatten().flatten().flat_map(|p| p.items.clone()).collect();
+        let items: Vec<&RewardItem> = pages.iter().flatten().flatten().flat_map(|p| &p.items).collect();
         let total = pages.iter().flatten().flatten().next().map(|p| p.total);
         self.wallet_tick(ctx, &items);
         let c = &t.components.shelf;

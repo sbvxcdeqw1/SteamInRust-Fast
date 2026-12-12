@@ -166,6 +166,7 @@ pub fn events() -> Vec<Event> {
         price_currency: 1,
     };
     let market = Event::MarketSearch {
+        request_id: 0,
         query: String::new(),
         app: None,
         start: 0,

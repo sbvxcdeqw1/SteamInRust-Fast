@@ -1,7 +1,7 @@
 //! The setup's file work: unpack the app, shortcuts, the "Apps & features"
 //! entry, updating in place and uninstalling. Per-user only (no admin).
 
-use std::io::{Cursor, Read, Write};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -96,10 +96,7 @@ pub fn install(opts: &Options, p: &Shared, wait: Duration) -> Result<(), String>
         }
         let name = rel.display().to_string();
         set(p, |g| g.file = format!("Extract: {name}"));
-        let mut data = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut data).map_err(|e| e.to_string())?;
-        replace_file(&out, &data)?;
-        written += data.len() as u64;
+        written += replace_file(&out, &mut f)?;
         log(p, format!("Extract: {}... 100%", rel.display()));
         set(p, |g| {
             g.fraction = 0.9 * written as f32 / total as f32;
@@ -111,8 +108,8 @@ pub fn install(opts: &Options, p: &Shared, wait: Duration) -> Result<(), String>
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let un = opts.dir.join(UNINSTALL_EXE);
     if me != un {
-        let bytes = std::fs::read(&me).map_err(|e| e.to_string())?;
-        replace_file(&un, &bytes)?;
+        let mut installer = std::fs::File::open(&me).map_err(|e| e.to_string())?;
+        replace_file(&un, &mut installer)?;
         log(p, format!("Created uninstaller: {}", un.display()));
     }
     set(p, |g| {
@@ -224,35 +221,31 @@ fn data_dirs() -> Vec<PathBuf> {
     ["APPDATA", "LOCALAPPDATA"].iter().filter_map(|v| std::env::var_os(v)).map(|b| PathBuf::from(b).join("SteamInRust")).collect()
 }
 
-/// Write `data` to `path`, also when an old copy is in the way.
-fn replace_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("new");
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        f.write_all(data).map_err(|e| e.to_string())?;
+/// Stream one file into a temporary sibling before replacing the old version.
+fn replace_file(path: &Path, source: &mut impl Read) -> Result<u64, String> {
+    let mut name = path.file_name().ok_or_else(|| "Missing filename".to_string())?.to_os_string();
+    name.push(format!(".{}.setup-tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let written = io::copy(source, &mut file).and_then(|bytes| file.sync_all().map(|_| bytes));
+    drop(file);
+    let result = written.and_then(|bytes| std::fs::rename(&tmp, path).map(|_| bytes));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    if path.exists() {
-        let old = path.with_extension("old");
-        let _ = std::fs::remove_file(&old);
-        if std::fs::rename(path, &old).is_err() {
-            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
-        let _ = std::fs::remove_file(&old);
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    result.map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Wait until `exe` isn't running (it can be renamed again).
+/// On Windows a running executable is locked against opening for write access.
 fn wait_unlocked(exe: &Path, wait: Duration) -> Result<(), String> {
-    if !exe.exists() {
-        return Ok(());
-    }
-    let probe = exe.with_extension("probe");
     let start = Instant::now();
     loop {
-        if std::fs::rename(exe, &probe).is_ok() {
-            let _ = std::fs::rename(&probe, exe);
-            return Ok(());
+        match std::fs::OpenOptions::new().write(true).open(exe) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {}
+            Err(error) => return Err(format!("{}: {error}", exe.display())),
         }
         if start.elapsed() > wait {
             return Err(i18n::tr_dyn("SteamInRust is still running. Close it (also from the tray) and try again."));
@@ -390,5 +383,27 @@ fn powershell(script: &str) -> Result<String, String> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_replacement_preserves_the_installed_file() {
+        struct Interrupted;
+        impl Read for Interrupted {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("simulated extraction failure"))
+            }
+        }
+        let path = std::env::temp_dir().join(format!("sir-setup-replacement-{}", std::process::id()));
+        std::fs::write(&path, b"previous").unwrap();
+        assert!(replace_file(&path, &mut Interrupted).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+        replace_file(&path, &mut &b"updated"[..]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        std::fs::remove_file(path).unwrap();
     }
 }

@@ -1175,11 +1175,11 @@ async fn online(
                 Some(Command::LoadProfileGroups { steam_id }) => st.with_web(sink, move |web, sink| async move {
                     sink(Event::ProfileGroups { steam_id, result: crate::social::profile_groups(web.as_deref().ok(), steam_id).await });
                 }),
-                Some(Command::MarketSearch { query, app, start }) => {
+                Some(Command::MarketSearch { request_id, query, app, start }) => {
                     let currency = st.wallet_currency.unwrap_or(1);
                     st.with_web(sink, move |web, sink| async move {
                         let result = crate::market::search(web.as_deref().ok(), &query, app, start, currency).await;
-                        sink(Event::MarketSearch { query, app, start, result });
+                        sink(Event::MarketSearch { request_id, query, app, start, result });
                     });
                 }
                 Some(Command::LoadBadge { url }) => st.with_web(sink, move |web, sink| async move {
@@ -2221,7 +2221,7 @@ impl Online {
                 let (speed, disk_speed) = match (samples.front(), samples.back()) {
                     (Some(a), Some(b)) if b.0 > a.0 => {
                         let secs = (b.0 - a.0).as_secs_f64();
-                        (((b.1 - a.1) as f64 / secs) as u64, (b.2.saturating_sub(a.2) as f64 / secs) as u64)
+                        ((b.1.saturating_sub(a.1) as f64 / secs) as u64, (b.2.saturating_sub(a.2) as f64 / secs) as u64)
                     }
                     _ => (0, 0),
                 };

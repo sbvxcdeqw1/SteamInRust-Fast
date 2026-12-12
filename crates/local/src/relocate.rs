@@ -479,20 +479,7 @@ impl Journal {
 
 /// Write a whole file in one step: readers see the old one or the new one.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), MoveError> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!("{name}.sir-tmp"));
-    let written = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)
-    })();
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(io(path, e));
-    }
-    Ok(())
+    crate::write_atomic(path, bytes).map_err(|e| io(path, e))
 }
 
 /// Clear read-only flags under `dir` (so it can be deleted), not following links.
